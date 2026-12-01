@@ -55,21 +55,32 @@ sensor**:
 ## Estrutura de diretórios
 
 ```
-esp-telemetry-drivers/
+embedded/
 ├── components/                     # Componentes do ESP-IDF (bibliotecas)
-│   └── sensor_lsm6ds3/
+│   ├── sensor_lsm6ds3/
+│   │   ├── CMakeLists.txt          # idf_component_register(...)
+│   │   ├── include/
+│   │   │   └── lsm6ds3.h           # API pública, registradores e macros
+│   │   └── lsm6ds3.c               # Implementação (I2C + regras do sensor)
+│   └── microsd/
 │       ├── CMakeLists.txt          # idf_component_register(...)
 │       ├── include/
-│       │   └── lsm6ds3.h           # API pública, registradores e macros
-│       └── lsm6ds3.c               # Implementação (I2C + regras do sensor)
+│       │   └── microsd.h           # API pública, formato CSV e contrato sem SD
+│       └── microsd.c               # Wrapper de log de voo (SPI + FAT32)
 │
 ├── examples/                       # Projetos de teste (validação em hardware)
-│   └── test_lsm6ds3/
+│   ├── test_lsm6ds3/
+│   │   ├── CMakeLists.txt          # Projeto ESP-IDF; expõe ../../components
+│   │   ├── platformio.ini          # Ambiente de build/flash
+│   │   └── main/
+│   │       ├── CMakeLists.txt      # Registra main.c e REQUIRES o driver
+│   │       └── main.c              # Monta o I2C e lê o sensor em loop
+│   └── test_microsd/
 │       ├── CMakeLists.txt          # Projeto ESP-IDF; expõe ../../components
 │       ├── platformio.ini          # Ambiente de build/flash
 │       └── main/
-│           ├── CMakeLists.txt      # Registra main.c e REQUIRES o driver
-│           └── main.c              # Monta o I2C e lê o sensor em loop
+│           ├── CMakeLists.txt      # Registra main.c e REQUIRES microsd
+│           └── main.c              # Benchmark 100 Hz, flush e teste sem SD
 │
 ├── platformio.ini                  # Raiz reconhecida pelo PlatformIO
 ├── .gitignore
@@ -133,20 +144,80 @@ idf_component_register(
 | `LSM6DS3_GYRO_MDPS_PER_LSB`        | 17.50 mdps/LSB (±500 dps).                                                                                                |
 | `LSM6DS3_I2C_ADDR_SA0_LOW/HIGH`    | Endereços I2C de 7 bits.                                                                                                  |
 
+## Componente `microsd`
+
+Wrapper de registro de dados de voo em cartão MicroSD formatado em **FAT32**,
+construído sobre o stack oficial do ESP-IDF (`esp_vfs_fat_sdspi` + `sdmmc` +
+`fatfs`). O componente não acessa registradores de hardware diretamente: ele
+monta o cartão por SPI, cria arquivos CSV sequenciais compatíveis com nomes
+8.3 (`FLT_0001.CSV`..`FLT_9999.CSV`), gerencia buffer de escrita de 4 KB e faz
+sincronização física (`fflush` + `fsync`).
+
+### Decisão de arquitetura: barramento SPI
+
+Ao contrário do I2C compartilhado do `sensor_lsm6ds3`, o cartão MicroSD costuma
+usar um barramento SPI dedicado (e muitos módulos breakout baratos não colocam
+MISO em alta impedância com CS alto). Por padrão
+(`spi_bus_already_initialized = false`), `microsd_mount()` inicializa o
+barramento SPI e `microsd_unmount()` (ou uma falha de montagem) o libera. Se a
+PCB final compartilhar o SPI com outro periférico (ex.: rádio LoRa), basta
+inicializar o barramento antes na aplicação e marcar
+`spi_bus_already_initialized = true`.
+
+### Comportamento sem cartão (degradação graciosa)
+
+Em voo, a telemetria RF é o caminho principal — cartão ausente, sujo ou mal
+encaixado **nunca** pode travar o firmware:
+
+- `format_if_mount_failed` é fixado em `false` (o cartão deve ser formatado em
+  FAT32 previamente, evitando perda acidental de logs antigos).
+- Se `microsd_mount()` falhar, retorna o código de erro do ESP-IDF (ex.:
+  `ESP_ERR_TIMEOUT` se ausente ou `ESP_FAIL` se não for FAT32), libera o SPI
+  caso tenha sido criado por ele e mantém `mounted = false`.
+- `microsd_log_open()`, `microsd_log_write_line()`,
+  `microsd_log_write_sample()` e `microsd_log_flush()` retornam
+  `ESP_ERR_INVALID_STATE` sem acessar o hardware quando não há cartão montado.
+- `microsd_log_close()` e `microsd_unmount()` são idempotentes (`ESP_OK` mesmo
+  sem cartão montado).
+
+### Formato do CSV
+
+O cabeçalho padrão (`MICROSD_CSV_HEADER`) documentado em
+`components/microsd/include/microsd.h` possui 14 colunas na ordem fixa:
+
+```text
+timestamp_ms,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,pressure_pa,altitude_m,temp_c,gps_lat,gps_lon,gps_alt_m,gps_sats
+```
+
+### API pública (`microsd`)
+
+| Símbolo | Descrição |
+| ------- | --------- |
+| `microsd_mount(sd, config)` | Monta o cartão FAT32 via SDSPI (inicializa o barramento SPI por padrão). |
+| `microsd_log_open(sd, filename, csv_header)` | Abre o próximo `FLT_NNNN.CSV` (se `filename == NULL`) ou um arquivo nomeado e grava o cabeçalho CSV. |
+| `microsd_log_write_line(sd, line)` | Escreve uma linha arbitrária de texto/CSV no log aberto. |
+| `microsd_log_write_sample(sd, sample)` | Formata `microsd_flight_sample_t` na ordem de `MICROSD_CSV_HEADER` e grava no log. |
+| `microsd_log_flush(sd)` | Executa `fflush()` + `fsync(fileno())` para persistir dados e metadados FAT no cartão. |
+| `microsd_log_close(sd)` | Sincroniza, fecha o arquivo atual e libera o buffer de E/S (idempotente). |
+| `microsd_unmount(sd)` | Fecha log aberto, desmonta com `esp_vfs_fat_sdcard_unmount()` e libera o SPI se gerenciado pelo componente. |
+| `microsd_is_mounted(sd)` / `microsd_is_log_open(sd)` | Consultas de estado seguras mesmo com cartão ausente. |
+| `microsd_log_get_path(sd)` | Retorna o caminho completo do log aberto (ou `""`). |
+
 ## Como compilar e gravar
 
 Cada exemplo é compilado a partir da sua própria pasta (o PlatformIO baixa e
 gerencia o toolchain e o ESP-IDF):
 
 ```bash
-# compilar
+# Exemplo LSM6DS3
 pio run -d examples/test_lsm6ds3
-
-# gravar na placa
 pio run -d examples/test_lsm6ds3 -t upload
-
-# abrir o monitor serial (115200 baud)
 pio device monitor -d examples/test_lsm6ds3
+
+# Exemplo MicroSD (cartão formatado em FAT32)
+pio run -d examples/test_microsd
+pio run -d examples/test_microsd -t upload
+pio device monitor -d examples/test_microsd
 ```
 
 Antes de gravar, ajuste conforme o hardware:
@@ -179,6 +250,29 @@ Sintoma clássico de montagem: se **SDA ou SCL não ficarem em ~3,3 V em repouso
 acha nenhum endereço. O exemplo mede o nível idle das linhas no boot
 (`Niveis idle: SDA=.. SCL=..`) e tem uma varredura I2C opcional
 (`I2C_SCAN_ENABLED`, desligada por padrão) para ajudar nesse diagnóstico.
+
+### MicroSD (módulo breakout ou conector SMD)
+
+Ligações padrão no ESP32-S3 (`SPI2_HOST` / FSPI — não conflitam com o I2C em
+GPIO8/GPIO9):
+
+| MicroSD (modo SPI) | ESP32-S3 (padrão de `test_microsd`) |
+| ------------------ | ----------------------------------- |
+| VCC | 3,3 V *(módulos com regulador/level shifter 5 V exigem 5 V no VCC)* |
+| GND | GND (comum ao ESP32) |
+| CS (DAT3) | GPIO10 |
+| MOSI (CMD) | GPIO11 |
+| CLK (SCLK) | GPIO12 |
+| MISO (DAT0) | GPIO13 |
+
+**Módulo vs. conector SMD na PCB final:** o componente não utiliza pinos de
+detecção mecânica (`CD`) nem proteção contra escrita (`WP`), operando de forma
+idêntica nos dois casos. Em conectores SMD soldados direto na PCB (sem circuito
+de módulo), coloque **pull-ups externos de 10 kΩ para 3,3 V** em `CS` (DAT3),
+`MOSI` (CMD) e `MISO` (DAT0) e um capacitor de desacoplamento (ex.: 100 nF +
+10 µF) próximo ao VCC do conector para absorver picos de corrente durante
+escritas na flash do cartão. Em protoboard com jumpers longos, reduzir
+`SD_MAX_FREQ_KHZ` (ex.: `4000` ou `10000` kHz) evita erros de CRC/timeout.
 
 ## Como adicionar um novo sensor
 
