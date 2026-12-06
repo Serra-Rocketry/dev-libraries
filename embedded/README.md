@@ -133,6 +133,58 @@ idf_component_register(
 | `LSM6DS3_GYRO_MDPS_PER_LSB`        | 17.50 mdps/LSB (±500 dps).                                                                                                |
 | `LSM6DS3_I2C_ADDR_SA0_LOW/HIGH`    | Endereços I2C de 7 bits.                                                                                                  |
 
+## Componente `icm20602`
+
+Driver da IMU de 6 eixos **ICM20602** (TDK InvenSense) no **módulo breakout
+GY-ICM20602**, interface **I2C** — decisão documentada da issue #12: o chip
+também suporta SPI, mas nos designs da Serra (Helike I/II e flight computer)
+ele fica no barramento I2C compartilhado (Helike I: 0x69), com CS amarrado a
+VDDIO. Referência: TDK InvenSense DS-000176 Rev. 1.0.
+
+O `icm20602_init()` aplica a sequência obrigatória do datasheet:
+
+- `PWR_MGMT_1 = 0x01`: desperta o chip (ele acorda em Sleep) com CLKSEL=001,
+  exigido para a performance total do giroscópio (p. 46);
+- `ACCEL_INTEL_CTRL` bit OUTPUT_LIMIT=1, obrigatório a cada power-up — sem
+  ele a saída do acelerômetro pode saturar em 0x7FFF (p. 45);
+- `CONFIG = 0x03`: zera o bit 7 (o reset deixa 0x80, "user should set it to
+  0", p. 36) e escolhe DLPF_CFG=3 (BW 41 Hz no giroscópio);
+- `GYRO_CONFIG = 0x18` (±2000 dps) e `ACCEL_CONFIG = 0x18` (±16 g);
+- `SMPLRT_DIV = 0` (ODR 1 kHz; só vale com FCHOICE_B=00 e 0 < DLPF < 7).
+
+Diferenças em relação ao LSM6DS3 que o usuário do driver precisa saber:
+
+- **Big-endian**: byte alto primeiro (o LSM6DS3 é little-endian). O driver
+  monta o `int16_t` — não faça cast do buffer para struct.
+- **Sem BDU**: não há garantia de coerência lendo pares separados. Por isso
+  existe `icm20602_read_all_raw()`, que faz um **burst único de 14 bytes**
+  (accel + temp + gyro a partir de 0x3B) — prefira-a na telemetria.
+- **`WHO_AM_I = 0x12`** (não confundir com o endereço I2C 0x68/0x69).
+- **Temp**: `raw / 326.8 + 25` (°C).
+- `icm20602_calibrate_gyro()` estima o bias do giroscópio em repouso
+  (média de N amostras); o primeiro sample pós-wake pode sair não assentado
+  (start-up do gyro: 35-100 ms, p. 9) — espere ~100 ms antes de calibrar.
+
+### API pública
+
+| Símbolo | Descrição |
+| --- | --- |
+| `icm20602_init(dev)` | Verifica o `WHO_AM_I` (0x12) e aplica a configuração de voo. `ESP_FAIL` se o ID não bater. |
+| `icm20602_read_accel_raw(dev, out)` | Aceleração crua (burst 6 bytes). |
+| `icm20602_read_gyro_raw(dev, out)` | Velocidade angular crua (burst 6 bytes). |
+| `icm20602_read_temp_raw(dev, out)` | Temperatura crua. |
+| `icm20602_read_all_raw(dev, accel, gyro, temp)` | Burst único de 14 bytes, coerente. |
+| `icm20602_calibrate_gyro(dev, samples, bias)` | Bias do giroscópio em repouso (LSB). |
+| `icm20602_vec3_t` | Struct com `int16_t x, y, z`. |
+| `ICM20602_ACCEL_MG_PER_LSB` | 0.4883 mg/LSB (±16 g). |
+| `ICM20602_GYRO_MDPS_PER_LSB` | 60.98 mdps/LSB (±2000 dps). |
+| `ICM20602_I2C_ADDR_SA0_LOW/HIGH` | Endereços I2C de 7 bits (0x68/0x69). |
+
+> **Atenção ao fundo de escala:** ±16 g satura no boost de motores de alta
+> potência (o sensor não cobre o perfil de aceleração do boost) — use para
+> detecção de apogeu/pós-burnout e atitude. Para validar saturação, cheque
+> `raw == ±32767` em vez de confiar em limiares em g.
+
 ## Como compilar e gravar
 
 Cada exemplo é compilado a partir da sua própria pasta (o PlatformIO baixa e

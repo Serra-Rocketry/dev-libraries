@@ -58,3 +58,22 @@ repositório `flight-computer`).
 > terceiros (`RFM95 LoRa v15.step`) e a licença de redistribuição não está
 > documentada. Antes de tornar este repositório público, confirme a origem do
 > arquivo ou substitua pelo STEP oficial do componente.
+
+### ICM20602 (TDK InvenSense)
+
+IMU de 6 eixos (acelerômetro + giroscópio), no **módulo breakout GY-ICM20602**:
+placa de 25.4 × 16 mm com header TH de 8 pinos em pitch 2.54 mm
+(VCC, GND, SCL, SDA, AD0, CS, INT, FSYNC). Funciona em I2C (AD0 define o
+endereço) ou SPI (via CS).
+
+| Arquivo | Origem |
+|---|---|
+| `symbols/ICM20602.kicad_sym` | Símbolo do módulo extraído da `custom_lib.kicad_sym` do flight computer; pinos renomeados para a nomenclatura do datasheet (`SAO` → `AD0`, `FSY` → `FSYNC`) |
+| `footprints/ICM20602.pretty/ICM20602.kicad_mod` | Footprint redesenhado a partir do flight-computer, com pitch normalizado para 2.54 mm (o original tinha furos fora do pitch nominal) |
+| `packages3d/ICM20602/ICM20602.step` | Modelo 3D gerado (caixa da PCB + header), origem própria, sem restrição de licença |
+
+> **Pendências de verificação (issue #6):** as dimensões da placa e a
+> posição da fileira de pinos são valores nominais de módulo GY — conferir
+> com paquímetro no módulo físico antes de produzir. O passo seguinte do
+> símbolo (I2C vs SPI na API do driver) é tratado na issue #12 do
+> flight-computer.
