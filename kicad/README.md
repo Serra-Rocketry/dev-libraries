@@ -99,8 +99,21 @@ repositório `flight-computer`).
 ### PLACALORA (adaptador LoRa RFM95W com SMA)
 
 Placa `placalora rev 1` (PR `flight-computer#42`): 39,14 × 38,29 mm, headers
-J1/J2 1x8 (pinos 1–8 e 9–16) e conector SMA (pinos 17 `SMA_ANT` e 18
-`SMA_GND`).
+J1/J2 1×8 em pitch 2,54 mm (furo Ø 1,0 mm, pinos 1–8 e 9–16) e conector SMA
+(furo central Ø 2,0 mm no pino 17 `SMA_ANT` e 4 furos de fixação Ø 2,0 mm /
+pads 3,81 mm em quadrado de 6,35 × 6,35 mm no pino 18 `SMA_GND`).
+
+| Pino (J1) | Sinal | Pino (J2 / SMA) | Sinal |
+|---|---|---|---|
+| 1 | ANT* | 9 | GND |
+| 2 | GND | 10 | DIO5 |
+| 3 | DIO3 | 11 | RESET |
+| 4 | DIO4 | 12 | NSS |
+| 5 | VCC (3,3 V) | 13 | SCK |
+| 6 | DIO0 | 14 | MOSI |
+| 7 | DIO1 | 15 | MISO |
+| 8 | DIO2 | 16 | GND |
+| 17 (SMA) | SMA_ANT | 18 (SMA ×4) | SMA_GND |
 
 | Arquivo | Origem |
 |---|---|
@@ -108,10 +121,30 @@ J1/J2 1x8 (pinos 1–8 e 9–16) e conector SMA (pinos 17 `SMA_ANT` e 18
 | `footprints/PLACALORA.pretty/PLACALORA.kicad_mod` | Footprint gerado a partir da PCB: pads dos headers e do SMA, contorno e courtyard |
 | `packages3d/PLACALORA/PLACALORA.step` | Exportado da PCB com `kicad-cli pcb export step --user-origin 140.48x92.66mm`. **Contém só o corpo da placa**, sem headers, SMA e módulo RFM95W |
 
+> **Decisão sobre os 4 pads `18` (`SMA_GND`):** os 4 pads de fixação do conector
+> SMA compartilham intencionalmente o número `"18"` no footprint, seguindo o
+> padrão oficial KLC do KiCad 10 para blindagens SMA (como em
+> `Connector_Coaxial:SMA_*`). O netlist associa os 4 pads ao único pino `18`
+> (`SMA_GND`) de `PLACALORA.kicad_sym` sem erro, e o DRC garante que os 4 furos
+> fiquem conectados ao plano de `GND`. Caso futuramente algum fluxo exija números
+> distintos (`18`–`21`), será necessário adicionar os pinos `19`–`21` (`SMA_GND`)
+> em `PLACALORA.kicad_sym` e regerar o PCM (`python3 kicad/pcm/build.py`).
+
 > **Atenção:** o pino `ANT` (J1.1) não tem trilha na PCB (known issue 1 da PR).
 > O SMA aparece como `SMA_ANT`/`SMA_GND` e não está ligado ao `ANT` do header.
 > O modelo 3D precisa ser reexportado em uma máquina com as bibliotecas 3D do
 > KiCad instaladas para incluir os componentes.
+
+**Checklist de conferência com paquímetro (antes de produção final):**
+
+- **Módulo RFM95W (Eletrogate / HopeRF):**
+  - Dimensões externas do módulo (referência HopeRF: `16 × 16 mm`);
+  - Pitch e largura dos pads castelados (projeto em `RFM95W.kicad_mod`: pitch `2 mm`, pads `2,95 × 1,27 mm`);
+  - Tipo e conector da antena fornecida com o módulo (confirmar compatibilidade com o SMA da `PLACALORA`, ex.: SMA vs. RP-SMA).
+- **Placa adaptadora `PLACALORA` (ao receber fabricada):**
+  - Diâmetro dos 4 furos de fixação do SMA (projeto: `2,0 mm`) contra o conector/parafuso usado;
+  - Diâmetro do furo central do SMA (projeto: `2,0 mm`) contra o pino central do conector;
+  - Espaçamento dos 4 furos de fixação do SMA (projeto: quadrado de `6,35 × 6,35 mm`).
 
 ### LSM6DS3 (IMU acelerômetro + giroscópio, breakout SparkFun SEN-13339)
 

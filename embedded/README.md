@@ -62,6 +62,16 @@ embedded/
 │   │   ├── include/
 │   │   │   └── lsm6ds3.h           # API pública, registradores e macros
 │   │   └── lsm6ds3.c               # Implementação (I2C + regras do sensor)
+│   ├── bmp280/
+│   │   ├── CMakeLists.txt          # idf_component_register(...)
+│   │   ├── include/
+│   │   │   └── bmp280.h            # API pública, registradores e BMP280 vs BMP390
+│   │   └── bmp280.c                # Implementação (I2C, NVM, compensação Bosch)
+│   ├── rfm95w/
+│   │   ├── CMakeLists.txt          # idf_component_register(...)
+│   │   ├── include/
+│   │   │   └── rfm95w.h            # API pública LoRa, registradores e pinagem PLACALORA
+│   │   └── rfm95w.c                # Implementação (SPI, SX1276 915 MHz TX/RX)
 │   └── microsd/
 │       ├── CMakeLists.txt          # idf_component_register(...)
 │       ├── include/
@@ -75,6 +85,18 @@ embedded/
 │   │   └── main/
 │   │       ├── CMakeLists.txt      # Registra main.c e REQUIRES o driver
 │   │       └── main.c              # Monta o I2C e lê o sensor em loop
+│   ├── test_bmp280/
+│   │   ├── CMakeLists.txt          # Projeto ESP-IDF; expõe ../../components
+│   │   ├── platformio.ini          # Ambiente de build/flash
+│   │   └── main/
+│   │       ├── CMakeLists.txt      # Registra main.c e REQUIRES bmp280
+│   │       └── main.c              # Self-test Bosch, calibração e leitura I2C
+│   ├── test_rfm95w/
+│   │   ├── CMakeLists.txt          # Projeto ESP-IDF; expõe ../../components
+│   │   ├── platformio.ini          # Ambiente de build/flash
+│   │   └── main/
+│   │       ├── CMakeLists.txt      # Registra main.c e REQUIRES rfm95w
+│   │       └── main.c              # Teste TX/RX LoRa 915 MHz na PLACALORA
 │   └── test_microsd/
 │       ├── CMakeLists.txt          # Projeto ESP-IDF; expõe ../../components
 │       ├── platformio.ini          # Ambiente de build/flash
@@ -143,6 +165,76 @@ idf_component_register(
 | `LSM6DS3_ACCEL_MG_PER_LSB`         | 0.244 mg/LSB (±8 g).                                                                                                      |
 | `LSM6DS3_GYRO_MDPS_PER_LSB`        | 17.50 mdps/LSB (±500 dps).                                                                                                |
 | `LSM6DS3_I2C_ADDR_SA0_LOW/HIGH`    | Endereços I2C de 7 bits.                                                                                                  |
+
+## Componente `bmp280`
+
+Driver do barômetro **Bosch BMP280** (pressão barométrica e temperatura) sobre
+`driver/i2c_master.h`, seguindo o mesmo modelo do `sensor_lsm6ds3`: o driver
+não cria o barramento I2C e recebe `i2c_master_dev_handle_t` da aplicação.
+
+### Papel na aviônica (BMP280 vs. BMP390)
+
+- **BMP390 → sensor principal:** acurácia relativa de ±3 Pa (~±0,25 m), ruído
+  RMS típico de 0,02–0,9 Pa, deriva térmica ±0,6 Pa/K e ODR de até 200 Hz com
+  FIFO — ideal para altimetria de precisão e detecção de apogeu.
+- **BMP280 → sensor secundário / backup:** acurácia relativa de ±12 Pa
+  (~±1,0 m), ruído RMS ~0,5 Pa com filtro IIR 4 e ~26,3 Hz em ultra-alta
+  resolução (`osrs_p = ×16`, 20 bits) — ideal para redundância em voo e testes
+  de bancada.
+
+### Configuração padrão (`bmp280_init`)
+
+- Verifica Chip ID em `0xD0`: aceita `0x58` (BMP280) e rejeita explicitamente
+  `0x60` (BME280, que possui sensor de umidade).
+- Aplica soft reset (`0xE0 = 0xB6`), aguarda cópia da NVM (`status[0]`
+  `im_update == 0`) e lê os 24 bytes de calibração de fábrica (`0x88..0x9F`).
+- Configura `config` (`0xF5 = 0x08`: standby `0,5 ms`, filtro IIR = `4`) em
+  Sleep Mode antes de escrever `ctrl_meas` (`0xF4 = 0x57`: `osrs_t = ×2`,
+  `osrs_p = ×16`, modo Normal, ~26,3 Hz).
+- Faz leitura burst de 6 bytes (`0xF7..0xFC`, shadowing interno) e aplica as
+  fórmulas oficiais de compensação do datasheet Bosch (32/64 bits Q24.8).
+
+### API pública (`bmp280`)
+
+| Símbolo | Descrição |
+| ------- | --------- |
+| `bmp280_init(bmp, dev)` | Valida Chip ID (`0x58`), faz reset, lê calibração NVM e aplica o preset padrão. |
+| `bmp280_read_raw(bmp, out)` | Burst read de 6 bytes (`0xF7..0xFC`) com ADC bruto de 20 bits de pressão e temperatura. |
+| `bmp280_compensate(calib, raw, temp_c, pa)` | Aplica as fórmulas oficiais do datasheet Bosch (função pura para testes/validação). |
+| `bmp280_read(bmp, out)` | Lê pressão [Pa], temperatura [°C] e altitude relativa [m] em um único burst I2C. |
+| `bmp280_read_pa(bmp, out_pa)` / `bmp280_read_temp_c(bmp, out_temp_c)` | Leituras individuais já compensadas. |
+| `bmp280_read_altitude_m(bmp, out_alt_m)` | Altitude relativa [m] usando a pressão de referência configurada. |
+| `bmp280_set_reference_pressure(bmp, ref_pa)` | Define a pressão de referência do launchpad (`P0`, em Pa). |
+| `bmp280_calibrate_reference_pressure(bmp, n, out_pa)` | Captura a média de `n` amostras no launchpad e zera a altitude AGL. |
+| `BMP280_I2C_ADDR_SDO_LOW/HIGH` | Endereços I2C de 7 bits (`0x76` = SDO em GND, `0x77` = SDO em 3,3 V). |
+
+## Componente `rfm95w` (LoRa / `PLACALORA`)
+
+Driver do transceptor LoRa **HopeRF RFM95W (Semtech SX1276)** em 915 MHz para a
+placa adaptadora **PLACALORA** (ver `kicad/README.md`). Assim como
+`sensor_lsm6ds3` e `bmp280`, o driver **não cria o barramento SPI**: recebe
+`spi_device_handle_t` (SPI modo 0) da aplicação.
+
+- Valida `RegVersion (0x42) == 0x12`, executa reset por hardware opcional e
+  configura o modo LoRa em 915 MHz (`LowFrequencyModeOn = 0`).
+- Usa `PA_BOOST` (2–20 dBm), habilitando `RegPaDac = 0x87` e `RegOcp = 140 mA`
+  automaticamente acima de 17 dBm.
+- Ajusta `LowDataRateOptimize` automaticamente quando `Ts >= 16 ms` e devolve
+  `RSSI` [dBm] e `SNR` [dB] corrigidos conforme a seção 5.5.5 do datasheet
+  SX1276.
+
+### API pública (`rfm95w`)
+
+| Símbolo | Descrição |
+| ------- | --------- |
+| `rfm95w_init(radio, config)` | Faz reset opcional, valida `RegVersion = 0x12`, entra em LoRa e aplica a config RF. |
+| `rfm95w_set_frequency(radio, freq_hz)` | Configura portadora em Hz (padrão `915000000`). |
+| `rfm95w_set_tx_power(radio, power_dbm)` | Define potência TX `2..20 dBm` em `PA_BOOST`. |
+| `rfm95w_set_modem_config(radio, bw, sf, cr, crc)` | Configura BW, SF (`6..12`), CR (`4/5..4/8`), CRC e `LowDataRateOptimize`. |
+| `rfm95w_set_sync_word(radio, sw)` / `rfm95w_set_preamble_length(radio, n)` | Configura Sync Word (`0x12` privado, `0x34` LoRaWAN) e preâmbulo. |
+| `rfm95w_send(radio, data, len, timeout_ms)` | Envia pacote de 1..255 bytes e aguarda `TxDone`. |
+| `rfm95w_receive(radio, out, timeout_ms)` | Recebe pacote em `RXCONTINUOUS` (ou non-blocking com `timeout_ms = 0`) com RSSI e SNR. |
+| `rfm95w_set_mode_sleep/standby/rx_continuous(radio)` | Troca direta de modo de operação. |
 
 ## Componente `microsd`
 
@@ -214,6 +306,16 @@ pio run -d examples/test_lsm6ds3
 pio run -d examples/test_lsm6ds3 -t upload
 pio device monitor -d examples/test_lsm6ds3
 
+# Exemplo BMP280
+pio run -d examples/test_bmp280
+pio run -d examples/test_bmp280 -t upload
+pio device monitor -d examples/test_bmp280
+
+# Exemplo RFM95W / PLACALORA (conectar antena 915 MHz antes de transmitir!)
+pio run -d examples/test_rfm95w
+pio run -d examples/test_rfm95w -t upload
+pio device monitor -d examples/test_rfm95w
+
 # Exemplo MicroSD (cartão formatado em FAT32)
 pio run -d examples/test_microsd
 pio run -d examples/test_microsd -t upload
@@ -250,6 +352,40 @@ Sintoma clássico de montagem: se **SDA ou SCL não ficarem em ~3,3 V em repouso
 acha nenhum endereço. O exemplo mede o nível idle das linhas no boot
 (`Niveis idle: SDA=.. SCL=..`) e tem uma varredura I2C opcional
 (`I2C_SCAN_ENABLED`, desligada por padrão) para ajudar nesse diagnóstico.
+
+### BMP280 (módulo GY-BMP280)
+
+Compartilha o mesmo barramento I2C do LSM6DS3 (`SDA = GPIO8`, `SCL = GPIO9`) e
+os mesmos **pull-ups externos de 4,7 kΩ** para 3,3 V (se não houver no módulo):
+
+| GY-BMP280 | ESP32-S3 (padrão de `test_bmp280`) |
+| --------- | ---------------------------------- |
+| VCC | 3,3 V *(conferir se o módulo tem regulador LDO antes de usar 5 V)* |
+| GND | GND (comum ao ESP32) |
+| SDA | GPIO8 |
+| SCL | GPIO9 |
+| CSB | 3,3 V *(obrigatório em nível alto para modo I2C)* |
+| SDO | define o endereço (`0x76` = GND, `0x77` = 3,3 V) |
+
+### RFM95W / PLACALORA (LoRa 915 MHz)
+
+Ligações padrão no ESP32-S3 (`SPI3_HOST` — sem conflito com I2C em GPIO8/9 nem
+com o MicroSD em `SPI2_HOST` GPIO10..13):
+
+| PLACALORA (header) | Sinal | ESP32-S3 (padrão de `test_rfm95w`) |
+| ------------------ | ----- | ---------------------------------- |
+| J1.5 | VCC | 3,3 V *(não tolera 5 V; pico ~120 mA em +20 dBm)* |
+| J1.2 / J2.9 / J2.16 | GND | GND (comum ao ESP32) |
+| J2.12 | NSS | GPIO4 |
+| J2.13 | SCK | GPIO5 |
+| J2.14 | MOSI | GPIO6 |
+| J2.15 | MISO | GPIO7 |
+| J2.11 | RESET | GPIO15 |
+| J1.6 | DIO0 | GPIO16 *(opcional; acelera detecção de `TxDone`/`RxDone`)* |
+
+> **Aviso de RF:** conecte sempre uma antena de 915 MHz ao conector SMA da
+> `PLACALORA` antes de executar transmissões (`RFM95W_ROLE_TX = 1`), para não
+> danificar o estágio `PA_BOOST`.
 
 ### MicroSD (módulo breakout ou conector SMD)
 
